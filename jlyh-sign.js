@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+/**
+ * 吉利银河 · 纯签到（精简版）
+ * 来源：青龙脚本 jlyh.js 的 sign 功能抽出，去掉车辆控制 / MQTT / 第三方依赖
+ *
+ * 依赖：Node.js >= 16（只用内置 https / crypto / zlib）
+ *
+ * 用法：
+ *   JLYH="refreshToken&hardwareDeviceId" node jlyh-sign.js
+ *   或   node jlyh-sign.js "refreshToken&hardwareDeviceId"
+ *
+ * 可选通知（有则发，无则跳过）：
+ *   SERVERCHAN_KEY=xxx       Server酱 SendKey
+ *   BARK_URL=https://api.day.app/xxxx    Bark 推送地址
+ *
+ * 退出码：0 成功 / 已签到；1 失败（便于 CI 判红）
+ */
+
+const https = require('https');
+const crypto = require('crypto');
+const zlib = require('zlib');
+
+// 吉利开放平台 appKey 对应的签名密钥（与青龙版一致，硬编码于官方 App 中）
+const SECRETS = {
+  204179735: 'REDACTED_BY_OWNER', // 用户中心 API
+  204453306: 'REDACTED_BY_OWNER', // galaxy-app（签到/积分）
+};
+
+const CRED = (process.env.JLYH || process.argv[2] || '').trim();
+if (!CRED || CRED.split('&').length < 2) {
+  console.error('缺少凭证：需要环境变量 JLYH=refreshToken&hardwareDeviceId');
+  process.exit(1);
+}
+const [refreshToken, deviceSN] = CRED.split('&');
+
+const UA = 'ALIYUN-ANDROID-UA';
+let token = '';
+
+// ---------- 工具 ----------
+const now = () => new Date().toLocaleString('en-GB', { timeZone: 'Asia/Shanghai', hour12: false })
+  .replace(',', '').slice(0, 16).replace(/-/g, '/');
+
+function httpDate() {
+  const d = new Date();
+  const pad = (n) => ('0' + n).slice(-2);
+  const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()];
+  const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+  return `${W}, ${pad(d.getUTCDate())} ${M} ${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} GMT`;
+}
+
+function uuid() {
+  const hex = '0123456789abcdef';
+  const sec = [8, 4, 4, 4, 12];
+  return sec.map((n) => Array.from({ length: n }, () => hex[Math.floor(Math.random() * 16)]).join('')).join('-');
+}
+
+function hmac(method, accept, contentMd5, contentType, date, key, nonce, timestamp, path) {
+  const raw = [
+    method, accept, contentMd5, contentType, date,
+    `x-ca-key:${key}`, `x-ca-nonce:${nonce}`, `x-ca-timestamp:${timestamp}`, path,
+  ].join('\n');
+  return crypto.createHmac('sha256', SECRETS[key]).update(raw).digest('base64');
+}
+
+function baseHeaders(key, path) {
+  const date = httpDate();
+  const timestamp = Date.parse(date);
+  const nonce = uuid();
+  const host = key === 204179735 ? 'galaxy-user-api.geely.com' : 'galaxy-app.geely.com';
+  return {
+    host, date, timestamp, nonce,
+    'date': date,
+    'x-ca-nonce': nonce,
+    'x-ca-key': key,
+    'x-ca-timestamp': timestamp,
+    'ca_version': '1',
+    'token': token,
+    'deviceSN': deviceSN,
+    'txCookie': '',
+    'appId': 'galaxy-app',
+    'appVersion': '1.39.0',
+    'platform': 'Android',
+    'Cache-Control': 'no-cache',
+    'user-agent': UA,
+    'Connection': 'Keep-Alive',
+    'Accept-Encoding': 'gzip',
+  };
+}
+
+function request(method, host, path, key, body) {
+  return new Promise((resolve, reject) => {
+    const h = baseHeaders(key, path);
+    const accept = 'application/json; charset=utf-8';
+    const isPost = method === 'POST';
+
+    if (key === 204179735) {
+      h['usetoken'] = 'true';
+      h['taenantid'] = '569001701001';
+      h['svcsid'] = '';
+    } else {
+      h['usetoken'] = '1';
+      h['x-refresh-token'] = 'true';
+    }
+    // GET 一律用表单 content-type（与官方 App 一致）；POST 用 json
+    if (isPost) {
+      h['Content-Type'] = 'application/json; charset=utf-8';
+      if (key !== 204179735) {
+        h['x-ca-appcode'] = 'SWGeelyCode';
+        h['methodtype'] = '6';
+        h['contenttype'] = 'application/json';
+        h['sweet_security_info'] = '{"appVersion":"1.27.0","platform":"android"}';
+      }
+    } else {
+      h['content-type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+    }
+    h['accept'] = accept;
+    h['x-ca-signature-headers'] = isPost
+      ? 'x-ca-nonce,x-ca-key,x-ca-timestamp'
+      : 'x-ca-nonce,x-ca-timestamp,x-ca-key';
+
+    const payload = isPost ? body || '' : '';
+    const md5 = isPost ? crypto.createHash('md5').update(Buffer.from(payload, 'utf8')).digest('base64') : '';
+    if (isPost) h['content-md5'] = md5;
+    h['x-ca-signature'] = hmac(
+      method, accept, md5,
+      isPost ? 'application/json; charset=utf-8' : 'application/x-www-form-urlencoded; charset=utf-8',
+      h.date, key, h.nonce, h.timestamp, path,
+    );
+    if (isPost) {
+      h['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    if (process.env.DEBUG_REQ) {
+      const mask = Object.assign({}, h, { token: (h.token || '').slice(0, 6) + '***', 'x-ca-signature': '***' });
+      console.log('[DEBUG] ' + method + ' ' + host + path);
+      console.log('[DEBUG] headers=' + JSON.stringify(mask));
+    }
+    const req = https.request({ method, host, path, headers: h, timeout: 20000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        let buf = Buffer.concat(chunks);
+        try {
+          if (res.headers['content-encoding'] === 'gzip') buf = zlib.gunzipSync(buf);
+        } catch (_) {}
+        const text = buf.toString('utf8');
+        if (process.env.DEBUG_REQ) console.log('[DEBUG] <- ' + res.statusCode + ' ' + text.slice(0, 400));
+        try { resolve(JSON.parse(text)); } catch (_) { resolve({ _raw: text, _status: res.statusCode }); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+    if (isPost) req.write(payload);
+    req.end();
+  });
+}
+
+// ---------- 业务 ----------
+async function refresh() {
+  const path = `/api/v1/login/refresh?refreshToken=${encodeURIComponent(refreshToken)}`;
+  const r = await request('GET', 'galaxy-user-api.geely.com', path, 204179735);
+  if (r && r.code === 'success' && r.data && r.data.centerTokenDto) {
+    token = r.data.centerTokenDto.token;
+    return true;
+  }
+  console.error(`❌ 刷新 token 失败：${(r && (r.message || r.msg)) || JSON.stringify(r)}`);
+  return false;
+}
+
+const signedState = () => request('GET', 'galaxy-app.geely.com', '/app/v1/sign/state', 204453306);
+const signedAdd = () => request('POST', 'galaxy-app.geely.com', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }));
+const points = () => request('GET', 'galaxy-app.geely.com', '/h5/v1/points/get', 204453306);
+
+async function notify(title, content) {
+  const tasks = [];
+  if (process.env.SERVERCHAN_KEY) {
+    const body = new URLSearchParams({ title, desp: content }).toString();
+    tasks.push(new Promise((res) => {
+      const req = https.request({
+        method: 'POST', host: 'sctapi.ftqq.com',
+        path: `/${process.env.SERVERCHAN_KEY}.send`,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+      }, (r) => { r.resume(); r.on('end', res); });
+      req.on('error', () => res());
+      req.end(body);
+    }));
+  }
+  if (process.env.BARK_URL) {
+    const base = process.env.BARK_URL.replace(/\/$/, '');
+    tasks.push(new Promise((res) => {
+      const req = https.request({
+        method: 'POST', host: new URL(base).host, path: `${new URL(base).pathname}/${encodeURIComponent(title)}/${encodeURIComponent(content)}`,
+      }, (r) => { r.resume(); r.on('end', res); });
+      req.on('error', () => res());
+      req.end();
+    }));
+  }
+  if (tasks.length) await Promise.all(tasks);
+}
+
+(async () => {
+  console.log(`⌛️ ${now()} 吉利银河签到开始`);
+  if (!(await refresh())) process.exit(1);
+
+  const st = await signedState();
+  let msg;
+  if (st && Number(st.code) === 0 && st.data === true) {
+    console.log(`✅ ${now()} 今日已签到，跳过`);
+    msg = '今日已签到（无重复提交）';
+  } else {
+    if (!st || Number(st.code) !== 0) {
+      console.warn(`⚠️ ${now()} 签到状态查询异常：${JSON.stringify(st)}，尝试直接签到`);
+    }
+    const r = await signedAdd();
+    if (r && Number(r.code) === 0) {
+      console.log(`✅ ${now()} 签到成功`);
+      msg = '签到成功';
+    } else if (r && r.code === 'USER_SIGN_000012') {
+      // 服务端幂等返回，等同于已签到（状态查询异常时的兜底）
+      console.log(`✅ ${now()} 今日已签到（服务端返回）`);
+      msg = '今日已签到（无重复提交）';
+    } else {
+      console.error(`❌ ${now()} 签到失败：${JSON.stringify(r)}`);
+      await notify('吉利银河签到失败', JSON.stringify(r).slice(0, 300));
+      process.exit(1);
+    }
+  }
+
+  const p = await points();
+  if (p && Number(p.code) === 0) {
+    console.log(`💰 ${now()} 当前积分：${p.data.availablePoints}`);
+    msg += `，当前积分 ${p.data.availablePoints}`;
+  } else {
+    console.warn(`⚠️ ${now()} 积分查询失败（不影响签到）：${JSON.stringify(p)}`);
+  }
+  await notify('吉利银河签到', `${msg}\n${now()}`);
+})();
