@@ -2,13 +2,12 @@ name: 吉利银河签到
 
 on:
   schedule:
-    # UTC 22:00 = 北京时间次日 06:00（与青龙原定时一致）
-    # 注意：GitHub 定时任务高峰期可能延迟 5~40 分钟，签到不要求精确时间
-    - cron: '0 22 * * *'
+    # UTC 19:00 = 北京时间次日 03:00（避开 GitHub schedule 整点高峰）
+    - cron: '0 19 * * *'
   workflow_dispatch: {}   # 支持手动触发，方便测试
 
 permissions:
-  contents: read
+  contents: write         # 需要写权限，用于提交每日签到日志
 
 jobs:
   sign:
@@ -25,8 +24,34 @@ jobs:
         env:
           JLYH: ${{ secrets.JLYH }}                       # refreshToken&hardwareDeviceId
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}    # 可选，没有就删掉这行
-        run: node jlyh-sign.js
+        run: node jlyh-sign.js 2>&1 | tee sign.log
 
       - name: 写入运行摘要
         if: always()
-        run: echo "运行时间（北京时间）$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')" >> $GITHUB_STEP_SUMMARY
+        run: |
+          {
+            echo "运行时间（北京时间）$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
+            echo '```'
+            cat sign.log 2>/dev/null || echo '（无签到输出）'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 提交签到日志
+        if: always()
+        run: |
+          DAY=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
+          mkdir -p logs
+          {
+            echo "## $DAY 签到日志"
+            echo ""
+            echo '```'
+            cat sign.log 2>/dev/null || echo '（无签到输出）'
+            echo '```'
+          } > "logs/$DAY.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add logs/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 签到日志 $DAY"
+            git push
+          fi
