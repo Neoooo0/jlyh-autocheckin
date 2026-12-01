@@ -2,8 +2,8 @@ name: 吉利银河签到
 
 on:
   schedule:
-    # UTC 19:00 = 北京时间次日 03:00（避开 GitHub schedule 整点高峰）
-    - cron: '0 19 * * *'
+    # UTC 16:30 = 北京时间次日 00:30（留足余量抵消 GitHub schedule 延迟）
+    - cron: '30 16 * * *'
   workflow_dispatch: {}   # 支持手动触发，方便测试
 
 permissions:
