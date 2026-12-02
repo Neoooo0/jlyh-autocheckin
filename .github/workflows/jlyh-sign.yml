@@ -2,8 +2,11 @@ name: 吉利银河签到
 
 on:
   schedule:
-    # UTC 16:30 = 北京时间次日 00:30（留足余量抵消 GitHub schedule 延迟）
+    # UTC 16:30 = 北京时间次日 00:30（主触发，避开整点高峰）
     - cron: '30 16 * * *'
+    # UTC 19:00 = 北京时间次日 03:00（备份触发，与 tttbba 长期稳定运行的调度点一致）
+    # 两次触发互为冗余：GitHub 高负载时可能丢弃单次 schedule；签到幂等，重复执行只显示「今日已签到，跳过」
+    - cron: '0 19 * * *'
   workflow_dispatch: {}   # 支持手动触发，方便测试
 
 permissions:
@@ -40,7 +43,7 @@ jobs:
         if: always()
         run: |
           DAY=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
-          mkdir -p logs
+          mkdir -p logs/
           {
             echo "## $DAY 签到日志"
             echo ""
@@ -48,10 +51,12 @@ jobs:
             cat sign.log 2>/dev/null || echo '（无签到输出）'
             echo '```'
           } > "logs/$DAY.md"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 日志提交身份仅用于写 logs/，绝不用于修改 workflow 文件
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
           git add logs/
           if ! git diff --cached --quiet; then
             git commit -m "chore: 签到日志 $DAY"
+            git pull --rebase origin main
             git push
           fi
