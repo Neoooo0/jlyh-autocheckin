@@ -9,6 +9,9 @@
  *   JLYH="refreshToken&hardwareDeviceId" node jlyh-sign.js
  *   或   node jlyh-sign.js "refreshToken&hardwareDeviceId"
  *
+ * 签名密钥（必填，从环境变量 / 仓库 Secret 读取，不写入代码）：
+ *   GEELY_USER_KEY=...  GEELY_APP_KEY=...
+ *
  * 可选通知（有则发，无则跳过）：
  *   SERVERCHAN_KEY=xxx       Server酱 SendKey
  *   BARK_URL=https://api.day.app/xxxx    Bark 推送地址
@@ -20,11 +23,15 @@ const https = require('https');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
-// 吉利开放平台 appKey 对应的签名密钥（与青龙版一致，硬编码于官方 App 中）
+// 吉利开放平台 appKey 对应的签名密钥：从环境变量读取，避免明文进入公开仓库
 const SECRETS = {
-  204179735: 'REDACTED_BY_OWNER', // 用户中心 API
-  204453306: 'REDACTED_BY_OWNER', // galaxy-app（签到/积分）
+  204179735: process.env.GEELY_USER_KEY || '', // 用户中心 API
+  204453306: process.env.GEELY_APP_KEY || '',  // galaxy-app（签到/积分）
 };
+if (!SECRETS[204179735] || !SECRETS[204453306]) {
+  console.error('缺少签名密钥：请配置 GEELY_USER_KEY 与 GEELY_APP_KEY');
+  process.exit(1);
+}
 
 const CRED = (process.env.JLYH || process.argv[2] || '').trim();
 if (!CRED || CRED.split('&').length < 2) {

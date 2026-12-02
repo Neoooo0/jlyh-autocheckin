@@ -26,6 +26,8 @@ jobs:
       - name: 执行签到
         env:
           JLYH: ${{ secrets.JLYH }}                       # refreshToken&hardwareDeviceId
+          GEELY_USER_KEY: ${{ secrets.GEELY_USER_KEY }}    # 用户中心 API 签名密钥
+          GEELY_APP_KEY: ${{ secrets.GEELY_APP_KEY }}      # galaxy-app 签名密钥
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}    # 可选，没有就删掉这行
         run: node jlyh-sign.js 2>&1 | tee sign.log
 
