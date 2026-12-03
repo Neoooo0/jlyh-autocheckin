@@ -1,16 +1,15 @@
 name: 吉利银河签到
 
 on:
+  workflow_dispatch:
+  # 仓库被 star 时也触发一次（对标 wyycg 的 watch 触发器，提供一个可手动验证的入口）
+  watch:
+    types: [started]
   schedule:
-    # UTC 16:30 = 北京时间次日 00:30（主触发，避开整点高峰）
+    # UTC 16:30 = 北京时间次日 00:30
     - cron: '30 16 * * *'
-    # UTC 19:00 = 北京时间次日 03:00（备份触发，与 tttbba 长期稳定运行的调度点一致）
-    # 两次触发互为冗余：GitHub 高负载时可能丢弃单次 schedule；签到幂等，重复执行只显示「今日已签到，跳过」
+    # UTC 19:00 = 北京时间次日 03:00（冗余备份，tttbba 长期稳定使用的调度点）
     - cron: '0 19 * * *'
-  workflow_dispatch: {}   # 支持手动触发，方便测试
-
-permissions:
-  contents: write         # 需要写权限，用于提交每日签到日志
 
 jobs:
   sign:
@@ -25,10 +24,10 @@ jobs:
 
       - name: 执行签到
         env:
-          JLYH: ${{ secrets.JLYH }}                       # refreshToken&hardwareDeviceId
-          GEELY_USER_KEY: ${{ secrets.GEELY_USER_KEY }}    # 用户中心 API 签名密钥
-          GEELY_APP_KEY: ${{ secrets.GEELY_APP_KEY }}      # galaxy-app 签名密钥
-          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}    # 可选，没有就删掉这行
+          JLYH: ${{ secrets.JLYH }}
+          GEELY_USER_KEY: ${{ secrets.GEELY_USER_KEY }}
+          GEELY_APP_KEY: ${{ secrets.GEELY_APP_KEY }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
         run: node jlyh-sign.js 2>&1 | tee sign.log
 
       - name: 写入运行摘要
@@ -44,6 +43,11 @@ jobs:
       - name: 提交签到日志
         if: always()
         run: |
+          # tag / detached HEAD 触发时跳过日志提交
+          if ! git symbolic-ref -q HEAD > /dev/null; then
+            echo "非分支触发，跳过日志提交"
+            exit 0
+          fi
           DAY=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
           mkdir -p logs/
           {
@@ -53,7 +57,7 @@ jobs:
             cat sign.log 2>/dev/null || echo '（无签到输出）'
             echo '```'
           } > "logs/$DAY.md"
-          # 日志提交身份仅用于写 logs/，绝不用于修改 workflow 文件
+          # 日志提交身份仅用于写 logs/，不用于修改 workflow 文件
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
           git add logs/

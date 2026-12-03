@@ -1,0 +1,27 @@
+name: KeepAlive
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每月 1 日 UTC 00:00（北京时间 08:00），定期提交一次以保持仓库活跃
+    - cron: '0 0 1 * *'
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成保活标记
+        run: echo "keepalive $(date -u '+%Y-%m-%dT%H:%M:%SZ') $(cat /proc/sys/kernel/random/uuid)" > UUID.txt
+
+      - name: 提交
+        run: |
+          git config --local user.email "actions@github.com"
+          git config --local user.name "GitHub Actions"
+          git add UUID.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: keepalive"
+            git pull --rebase origin main
+            git push
+          fi
