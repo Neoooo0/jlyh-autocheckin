@@ -2,7 +2,7 @@ name: jlyhsign
 
 on:
   schedule:
-    - cron: "30 16 * * *"
+    - cron: "0 2 * * *"
 
   workflow_dispatch:
 
