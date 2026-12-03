@@ -240,5 +240,10 @@ async function notify(title, content) {
   } else {
     console.warn(`⚠️ ${now()} 积分查询失败（不影响签到）：${JSON.stringify(p)}`);
   }
-  await notify('吉利银河签到', `${msg}\n${now()}`);
+  // 多点 cron 下每天会执行多次，只在真正签到时推送，避免重复通知
+  if (msg.startsWith('签到成功')) {
+    await notify('吉利银河签到', `${msg}\n${now()}`);
+  } else {
+    console.log(`ℹ️ ${now()} 今日已签到，不重复推送通知`);
+  }
 })();
