@@ -1,68 +1,36 @@
-name: 吉利银河签到
+name: jlyhsign
 
 on:
-  workflow_dispatch:
-  # 仓库被 star 时也触发一次（对标 wyycg 的 watch 触发器，提供一个可手动验证的入口）
-  watch:
-    types: [started]
   schedule:
-    # 每 6 小时一次（UTC）= 北京 10:00 / 16:00 / 22:00 / 04:00
-    # GitHub 的 schedule 实际延迟已恶化到 20+ 小时（同账号其他仓库实测），
-    # 单点 cron 会出现整天不跑；多点冗余保证每天至少执行一次，签到幂等无副作用
-    - cron: '0 2,8,14,20 * * *'
+    - cron: "30 16 * * *"
+
+  workflow_dispatch:
 
 jobs:
-  sign:
+  build:
+
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: 执行签到
-        env:
+    - name: Start Sign
+      env:
           JLYH: ${{ secrets.JLYH }}
           GEELY_USER_KEY: ${{ secrets.GEELY_USER_KEY }}
           GEELY_APP_KEY: ${{ secrets.GEELY_APP_KEY }}
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
-        run: node jlyh-sign.js 2>&1 | tee sign.log
 
-      - name: 写入运行摘要
-        if: always()
-        run: |
-          {
-            echo "运行时间（北京时间）$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
-            echo '```'
-            cat sign.log 2>/dev/null || echo '（无签到输出）'
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      run: node jlyh-sign.js 2>&1 | tee run.log
 
-      - name: 提交签到日志
-        if: always()
-        run: |
-          # tag / detached HEAD 触发时跳过日志提交
-          if ! git symbolic-ref -q HEAD > /dev/null; then
-            echo "非分支触发，跳过日志提交"
-            exit 0
-          fi
-          DAY=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
-          mkdir -p logs/
-          {
-            echo "## $DAY 签到日志"
-            echo ""
-            echo '```'
-            cat sign.log 2>/dev/null || echo '（无签到输出）'
-            echo '```'
-          } > "logs/$DAY.md"
-          # 日志提交身份仅用于写 logs/，不用于修改 workflow 文件
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
-          git add logs/
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: 签到日志 $DAY"
-            git pull --rebase origin main
-            git push
-          fi
+    - name: Commit run.log
+      run: |
+        git config --global user.email "actions@github.com"
+        git config --global user.name "GitHub Actions"
+        git add run.log
+        git commit -m "Add run.log"
+        git push

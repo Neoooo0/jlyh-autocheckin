@@ -1,27 +1,32 @@
-name: KeepAlive
+name: 'KeepActionAlive'
 
 on:
   workflow_dispatch:
   schedule:
-    # 每月 1 日 UTC 00:00（北京时间 08:00），定期提交一次以保持仓库活跃
     - cron: '0 0 1 * *'
 
 jobs:
-  keepalive:
+  auto_renew:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: 'Checkout codes'
+        uses: actions/checkout@v4
 
-      - name: 生成保活标记
-        run: echo "keepalive $(date -u '+%Y-%m-%dT%H:%M:%SZ') $(cat /proc/sys/kernel/random/uuid)" > UUID.txt
+      - name: 'Avoid Github Workflow being suspended'
+        run: echo $(cat /proc/sys/kernel/random/uuid) > UUID.txt
 
-      - name: 提交
+      - name: 'Commit Files'
+        id: commit
         run: |
-          git config --local user.email "actions@github.com"
-          git config --local user.name "GitHub Actions"
-          git add UUID.txt
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: keepalive"
-            git pull --rebase origin main
-            git push
-          fi
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add .
+          git diff --quiet && git diff --staged --quiet || git commit -am '是否继续白嫖：[是] —— 继续白嫖成功！'
+          echo "status=success" >> "$GITHUB_OUTPUT"
+
+      - name: 'GitHub Push'
+        if: steps.commit.output.status != 'success'
+        uses: ad-m/github-push-action@v0.6.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ${{ github.ref }}
