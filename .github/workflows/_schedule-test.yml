@@ -1,0 +1,12 @@
+name: ScheduleTest
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/15 * * * *'
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "schedule test fired at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
