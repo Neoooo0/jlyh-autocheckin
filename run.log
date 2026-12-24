@@ -1,4 +1,14 @@
-⌛️ 24/12/2026 09:04 吉利银河签到开始
-✅ 24/12/2026 09:04 今日已签到，跳过
-💰 24/12/2026 09:04 当前积分：780
-ℹ️ 24/12/2026 09:04 今日已签到，不重复推送通知
+⌛️ 25/12/2026 07:24 吉利银河签到开始
+/home/runner/work/jlyh-autocheckin/jlyh-autocheckin/jlyh-sign.js:211
+    req.on('error', reject);
+                    ^
+
+ReferenceError: reject is not defined
+    at /home/runner/work/jlyh-autocheckin/jlyh-autocheckin/jlyh-sign.js:211:21
+    at new Promise (<anonymous>)
+    at gwPost (/home/runner/work/jlyh-autocheckin/jlyh-autocheckin/jlyh-sign.js:169:10)
+    at communityLike (/home/runner/work/jlyh-autocheckin/jlyh-autocheckin/jlyh-sign.js:221:22)
+    at /home/runner/work/jlyh-autocheckin/jlyh-autocheckin/jlyh-sign.js:309:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+Node.js v22.24.0
