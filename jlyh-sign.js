@@ -10,7 +10,7 @@
  *   或   node jlyh-sign.js "refreshToken&hardwareDeviceId"
  *
  * 签名密钥（必填，从环境变量 / 仓库 Secret 读取，不写入代码）：
- *   GEELY_USER_KEY=...  GEELY_APP_KEY=...
+ *   GEELY_USER_KEY=...  GEELY_APP_KEY=...  GEELY_GW_KEY=...
  *
  * 可选通知（有则发，无则跳过）：
  *   SERVERCHAN_KEY=xxx       Server酱 SendKey
@@ -28,8 +28,9 @@ const SECRETS = {
   204179735: process.env.GEELY_USER_KEY || '', // 用户中心 API
   204453306: process.env.GEELY_APP_KEY || '',  // galaxy-app（签到/积分）
 };
-if (!SECRETS[204179735] || !SECRETS[204453306]) {
-  console.error('缺少签名密钥：请配置 GEELY_USER_KEY 与 GEELY_APP_KEY');
+const GW_SECRET = process.env.GEELY_GW_KEY || ''; // 社区网关 galaxy-api-gw-toc
+if (!SECRETS[204179735] || !SECRETS[204453306] || !GW_SECRET) {
+  console.error('缺少签名密钥：请配置 GEELY_USER_KEY、GEELY_APP_KEY 与 GEELY_GW_KEY');
   process.exit(1);
 }
 
@@ -162,6 +163,92 @@ function request(method, host, path, key, body) {
   });
 }
 
+// 社区网关（galaxy-api-gw-toc.geely.com）POST 请求
+// 2026-12-23 起签到新增前置条件：需先完成社区内容点赞（USER_SIGN_000026）
+function gwPost(path, body) {
+  return new Promise((resolve) => {
+    const host = 'galaxy-api-gw-toc.geely.com';
+    const key = 2044533061;
+    const date = httpDate();
+    const timestamp = String(Date.parse(date));
+    const nonce = uuid();
+    const accept = 'application/json; charset=utf-8';
+    const contentType = 'application/json; charset=utf-8';
+    const contentMd5 = crypto.createHash('md5').update(Buffer.from(body, 'utf8')).digest('base64');
+    const headerNames = ['token', 'x-ca-appcode', 'x-ca-key', 'x-ca-nonce', 'x-ca-timestamp'];
+    const headerValues = {
+      token, 'x-ca-appcode': 'SWGeelyCode', 'x-ca-key': String(key),
+      'x-ca-nonce': nonce, 'x-ca-timestamp': timestamp,
+    };
+    const raw = `POST\n${accept}\n${contentMd5}\n${contentType}\n${date}\n` +
+      headerNames.map((n) => `${n}:${headerValues[n]}\n`).join('') + path;
+    const signature = crypto.createHmac('sha256', GW_SECRET).update(raw).digest('base64');
+    const h = {
+      host, date, 'x-ca-signature': signature, 'x-ca-appcode': 'SWGeelyCode',
+      'x-ca-nonce': nonce, 'x-ca-key': String(key), 'x-ca-timestamp': timestamp,
+      'x-ca-signature-headers': headerNames.join(','), token, ca_version: '1',
+      accept, usetoken: '1', 'content-md5': contentMd5, 'x-refresh-token': 'true',
+      'user-agent': UA, deviceSN, txCookie: '', appId: 'galaxy-app',
+      appVersion: '1.55.0', platform: 'Android', 'Cache-Control': 'no-cache',
+      'content-type': contentType,
+      sweet_security_info: '{"appVersion":"1.27.0","platform":"android"}',
+      methodType: '3', use_security: 'true',
+      gl_dev_id: deviceSN, gl_dev_model: 'Android', gl_dev_brand: 'Android',
+      gl_dev_platform: 'android', gl_app_version: '1.55.0', gl_os_version: '16', gl_app_build: '155000155',
+      'Content-Length': Buffer.byteLength(body),
+    };
+    const req = https.request({ method: 'POST', host, path, headers: h, timeout: 20000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        let buf = Buffer.concat(chunks);
+        try { if (res.headers['content-encoding'] === 'gzip') buf = zlib.gunzipSync(buf); } catch (_) {}
+        const text = buf.toString('utf8');
+        try { resolve(JSON.parse(text)); } catch (_) { resolve({ _raw: text, _status: res.statusCode }); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+// 社区内容点赞：拉取社区内容列表，挑一条未点赞的（dynamic / longtext / video）点赞
+async function communityLike() {
+  const listPath = '/app/v1/channel/queryContent';
+  const listBody = JSON.stringify({ channelId: 1111, pageNum: 1, pageSize: 10 });
+  const list = await gwPost(listPath, listBody);
+  if (!list || Number(list.code) !== 0) {
+    console.warn(`⚠️ ${now()} 社区内容列表获取失败：${JSON.stringify(list).slice(0, 200)}`);
+    return false;
+  }
+  const blocks = (list.data && list.data.list) || [];
+  let target = null;
+  for (const block of blocks) {
+    for (const item of (block.communityContents || [])) {
+      if (!item) continue;
+      let id = '', kind = '';
+      if (item.dynamic && item.dynamic.id) { id = item.dynamic.id; kind = 'dynamic'; }
+      else if (item.longtext && item.longtext.id) { id = item.longtext.id; kind = 'longtext'; }
+      else if (item.video && item.video.id) { id = item.video.id; kind = 'video'; }
+      if (id && !target && item.isUpvote !== true) target = { id, kind };
+    }
+  }
+  if (!target) {
+    console.log(`ℹ️ ${now()} 未找到未点赞的社区内容，跳过点赞`);
+    return false;
+  }
+  const likePath = '/h5/v1/square/content/createUpvote';
+  const r = await gwPost(likePath, JSON.stringify({ id: target.id }));
+  if (r && Number(r.code) === 0) {
+    console.log(`👍 ${now()} 社区内容点赞成功（${target.kind} id=${target.id}）`);
+    return true;
+  }
+  console.error(`❌ ${now()} 社区内容点赞失败：${JSON.stringify(r).slice(0, 200)}`);
+  return false;
+}
+
 // ---------- 业务 ----------
 async function refresh() {
   const path = `/api/v1/login/refresh?refreshToken=${encodeURIComponent(refreshToken)}`;
@@ -218,7 +305,15 @@ async function notify(title, content) {
     if (!st || Number(st.code) !== 0) {
       console.warn(`⚠️ ${now()} 签到状态查询异常：${JSON.stringify(st)}，尝试直接签到`);
     }
-    const r = await signedAdd();
+    // 2026-12-23 起签到前置要求完成社区内容点赞，先点赞再签到
+    await communityLike();
+    let r = await signedAdd();
+    if (r && r.code === 'USER_SIGN_000026') {
+      // 首次点赞未生效或选中内容已点赞过，再补一次点赞后重试
+      console.warn(`⚠️ ${now()} 签到要求社区点赞，补点赞后重试`);
+      await communityLike();
+      r = await signedAdd();
+    }
     if (r && Number(r.code) === 0) {
       console.log(`✅ ${now()} 签到成功`);
       msg = '签到成功';

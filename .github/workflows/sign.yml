@@ -23,6 +23,7 @@ jobs:
           JLYH: ${{ secrets.JLYH }}
           GEELY_USER_KEY: ${{ secrets.GEELY_USER_KEY }}
           GEELY_APP_KEY: ${{ secrets.GEELY_APP_KEY }}
+          GEELY_GW_KEY: ${{ secrets.GEELY_GW_KEY }}
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
 
       run: node jlyh-sign.js 2>&1 | tee run.log
