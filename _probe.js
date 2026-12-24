@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 临时探测脚本 v7：完全复用生产 header 体系，跑完即删
+// 临时探测脚本 v8：批量探测社区点赞/列表接口，跑完即删
 const https = require('https');
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -64,7 +64,7 @@ function request(method, host, path, key, body) {
         try { if (res.headers['content-encoding'] === 'gzip') buf = zlib.gunzipSync(buf); } catch (_) {}
         const text = buf.toString('utf8');
         let obj = null; try { obj = JSON.parse(text); } catch (_) {}
-        resolve({ status: res.statusCode, obj, raw: text.slice(0, 200) });
+        resolve({ status: res.statusCode, obj, raw: text.slice(0, 150) });
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
@@ -73,42 +73,49 @@ function request(method, host, path, key, body) {
     req.end();
   });
 }
-const show = (r) => `HTTP ${r.status} ${r.obj ? JSON.stringify(r.obj).slice(0, 350) : r.raw}`;
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const show = (r) => `HTTP ${r.status} ${r.obj ? JSON.stringify(r.obj).slice(0, 220) : r.raw}`;
 
 (async () => {
-  console.log('=== PROBE V7 START ===');
+  console.log('=== PROBE V8 START ===');
   const rfPath = `/api/v1/login/refresh?refreshToken=${encodeURIComponent(refreshToken)}`;
   const rf = await request('GET', 'galaxy-user-api.geely.com', rfPath, 204179735);
   if (!(rf.obj && rf.obj.code === 'success')) { console.log('REFRESH FAIL', show(rf)); return; }
   token = rf.obj.data.centerTokenDto.token;
-  console.log('TOKEN len', token.length);
 
-  console.log('SIGN_STATE', show(await request('GET', 'galaxy-app.geely.com', '/app/v1/sign/state', 204453306)));
+  const lb = JSON.stringify({ columns: [], pageSize: 10, orders: [], pageNum: 1 });
+  const likeBody = JSON.stringify({ needCache: '0', id: '2135903005256699904' });
 
-  // 1) 发一篇动态（完整 header）
-  const createBody = JSON.stringify({ images: ['https://galaxy-oss.geely.com/galaxy-app/2023/07/202307131833572625946.jpg'], needCache: '0', content: '签到社区任务 ' + Date.now() });
-  console.log('CREATE', show(await request('POST', 'galaxy-app.geely.com', '/h5/v1/square/dynamic/create', 204453306, createBody)));
-  await wait(2000);
-  const lb = JSON.stringify({ columns: [], pageSize: 20, orders: [], pageNum: 1 });
-  const list = await request('POST', 'galaxy-app.geely.com', '/h5/v1/mine/myPublish/content/page', 204453306, lb);
-  console.log('MYPUBLISH', show(list));
-
-  let articleId = '';
-  if (list.obj && list.obj.code == 0 && list.obj.data && list.obj.data.list && list.obj.data.list.length) {
-    const first = list.obj.data.list[0];
-    articleId = String((first.dynamic && first.dynamic.id) || first.id || '');
+  // 社区文章列表候选（GET 与 POST）
+  const listPaths = [
+    ['GET', '/h5/v1/square/content/page'], ['POST', '/h5/v1/square/content/page'],
+    ['GET', '/h5/v1/square/dynamic/page'], ['POST', '/h5/v1/square/dynamic/page'],
+    ['GET', '/h5/v1/square/content/query'], ['POST', '/h5/v1/square/content/query'],
+    ['POST', '/h5/v1/square/dynamic/query'], ['POST', '/h5/v1/square/content/getPage'],
+    ['GET', '/h5/v1/square/home'], ['POST', '/h5/v1/square/home'],
+    ['GET', '/h5/v1/square/content/recommend'], ['POST', '/h5/v1/square/content/recommend'],
+    ['POST', '/h5/v1/square/content/list'], ['GET', '/h5/v1/square/content/list'],
+    ['POST', '/h5/v1/square/dynamic/list'], ['GET', '/h5/v1/square/dynamic/list'],
+    ['GET', '/h5/v1/content/page'], ['POST', '/h5/v1/content/page'],
+    ['GET', '/h5/v1/square'], ['POST', '/h5/v1/square'],
+  ];
+  for (const [m, p] of listPaths) {
+    const r = await request(m, 'galaxy-app.geely.com', p, 204453306, m === 'POST' ? lb : null);
+    if (r.status !== 404) console.log(`LIST ${m} ${p} => ${show(r)}`);
   }
-  console.log('ARTICLE_ID', articleId);
+  console.log('--- list probe done (only non-404 shown) ---');
 
-  if (articleId) {
-    console.log('LIKE(cancelUpvote)', show(await request('POST', 'galaxy-app.geely.com', '/h5/v1/square/content/cancelUpvote', 204453306, JSON.stringify({ needCache: '0', id: articleId }))));
-    console.log('SHARE', show(await request('GET', 'galaxy-app.geely.com', '/h5/v1/square/content/firstShareAward', 204453306)));
-    await wait(1500);
-    console.log('SIGN_ADD', show(await request('POST', 'galaxy-app.geely.com', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }))));
-    console.log('DELETE', show(await request('POST', 'galaxy-app.geely.com', '/h5/v1/square/dynamic/delete', 204453306, JSON.stringify({ id: articleId }))));
-  } else {
-    console.log('SIGN_ADD(no article)', show(await request('POST', 'galaxy-app.geely.com', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }))));
+  // 点赞接口候选
+  const likePaths = [
+    '/h5/v1/square/content/upvote', '/h5/v1/square/content/cancelUpvote',
+    '/h5/v1/square/content/like', '/h5/v1/square/content/cancelLike',
+    '/h5/v1/square/dynamic/upvote', '/h5/v1/square/dynamic/like',
+    '/h5/v1/square/content/addUpvote', '/h5/v1/square/content/upVote',
+    '/h5/v1/square/content/thumbsUp', '/h5/v1/square/content/praise',
+  ];
+  for (const p of likePaths) {
+    const r = await request('POST', 'galaxy-app.geely.com', p, 204453306, likeBody);
+    if (r.status !== 404) console.log(`LIKE ${p} => ${show(r)}`);
   }
-  console.log('=== PROBE V7 END ===');
+  console.log('--- like probe done (only non-404 shown) ---');
+  console.log('=== PROBE V8 END ===');
 })();
