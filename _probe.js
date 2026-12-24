@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 临时探测脚本 v4：用 204453306 找社区文章列表接口，跑完即删
+// 临时探测脚本 v5：测试社区点赞完整链路能否解除签到前置条件，跑完即删
 const https = require('https');
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -64,50 +64,60 @@ function call(method, path, key, body) {
         let buf = Buffer.concat(chunks);
         try { if (res.headers['content-encoding'] === 'gzip') buf = zlib.gunzipSync(buf); } catch (_) {}
         const text = buf.toString('utf8');
-        let bodyStr = text;
-        try { bodyStr = JSON.stringify(JSON.parse(text)).slice(0, 500); } catch (_) { bodyStr = text.slice(0, 120); }
-        resolve(`HTTP ${res.statusCode} | ${bodyStr}`);
+        let obj = null;
+        try { obj = JSON.parse(text); } catch (_) {}
+        resolve({ status: res.statusCode, obj, raw: text.slice(0, 200) });
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', (e) => resolve('ERR ' + e.message));
+    req.on('error', (e) => resolve({ status: 0, raw: 'ERR ' + e.message }));
     if (method === 'POST') req.write(body || '');
     req.end();
   });
 }
+const show = (r) => `HTTP ${r.status} ${r.obj ? JSON.stringify(r.obj).slice(0, 350) : r.raw}`;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
 (async () => {
-  console.log('=== PROBE V4 START ===');
+  console.log('=== PROBE V5 START ===');
   const rfPath = `/api/v1/login/refresh?refreshToken=${encodeURIComponent(refreshToken)}`;
   const rf = await call('GET', rfPath, 204179735);
-  if (!rf.includes('success')) { console.log('REFRESH FAIL', rf); return; }
-  const rfJson = await new Promise((resolve) => {
-    const req = https.request({ method: 'GET', host: 'galaxy-user-api.geely.com', path: rfPath, headers: headers('GET', 204179735, rfPath) }, (res) => {
-      const c = []; res.on('data', (x) => c.push(x));
-      res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString())); } catch (_) { resolve(null); } });
-    });
-    req.end();
-  });
-  token = (rfJson && rfJson.data && rfJson.data.centerTokenDto && rfJson.data.centerTokenDto.token) || '';
+  if (!(rf.obj && rf.obj.code === 'success')) { console.log('REFRESH FAIL', show(rf)); return; }
+  token = rf.obj.data.centerTokenDto.token;
   console.log('TOKEN len', token.length);
 
-  const lb = JSON.stringify({ columns: [], pageSize: 10, orders: [], pageNum: 1 });
-  const paths = [
-    ['POST', '/h5/v1/square/content/page'],
-    ['POST', '/h5/v1/square/dynamic/page'],
-    ['POST', '/h5/v1/square/dynamic/list'],
-    ['POST', '/h5/v1/square/content/list'],
-    ['GET', '/h5/v1/square/content/page'],
-    ['GET', '/h5/v1/square/dynamic/page'],
-    ['GET', '/h5/v1/square/index'],
-    ['POST', '/h5/v1/square/index'],
-    ['POST', '/h5/v1/square/recommend/page'],
-    ['POST', '/h5/v1/square/content/queryPage'],
-    ['GET', '/h5/v1/square/content/firstShareAward'],
-    ['POST', '/h5/v1/mine/myPublish/content/page'],
-  ];
-  for (const [m, p] of paths) {
-    const r = await call(m, p, 204453306, m === 'POST' ? lb : null);
-    console.log(`${m} ${p} => ${r}`);
+  // 1) 发一篇动态
+  const content = '每日签到测试内容 ' + Date.now();
+  const createBody = JSON.stringify({ images: ['https://galaxy-oss.geely.com/galaxy-app/2023/07/202307131833572625946.jpg'], needCache: '0', content });
+  const created = await call('POST', '/h5/v1/square/dynamic/create', 204453306, createBody);
+  console.log('CREATE', show(created));
+
+  await wait(2000);
+  const lb = JSON.stringify({ columns: [], pageSize: 20, orders: [], pageNum: 1 });
+  const list = await call('POST', '/h5/v1/mine/myPublish/content/page', 204453306, lb);
+  console.log('MYPUBLISH', show(list));
+
+  let articleId = '';
+  if (list.obj && list.obj.code == 0 && list.obj.data && list.obj.data.list && list.obj.data.list.length) {
+    const first = list.obj.data.list[0];
+    articleId = String((first.dynamic && first.dynamic.id) || first.id || '');
   }
-  console.log('=== PROBE V4 END ===');
+  console.log('ARTICLE_ID', articleId);
+
+  if (articleId) {
+    // 点赞（cancelUpvote 青龙脚本里当点赞用）
+    const likeBody = JSON.stringify({ needCache: '0', id: articleId });
+    console.log('LIKE(cancelUpvote)', show(await call('POST', '/h5/v1/square/content/cancelUpvote', 204453306, likeBody)));
+    // 也试 upvote
+    console.log('LIKE(upvote)', show(await call('POST', '/h5/v1/square/content/upvote', 204453306, likeBody)));
+    // 分享
+    console.log('SHARE', show(await call('GET', '/h5/v1/square/content/firstShareAward', 204453306)));
+    // 再测签到状态 & 尝试签到
+    console.log('SIGN_STATE', show(await call('GET', '/app/v1/sign/state', 204453306)));
+    await wait(1500);
+    console.log('SIGN_ADD', show(await call('POST', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }))));
+    // 删除动态（清理）
+    console.log('DELETE', show(await call('POST', '/h5/v1/square/dynamic/delete', 204453306, JSON.stringify({ id: articleId }))));
+  }
+  console.log('=== PROBE V5 END ===');
 })();
