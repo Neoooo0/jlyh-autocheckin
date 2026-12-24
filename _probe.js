@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 临时探测脚本 v5：测试社区点赞完整链路能否解除签到前置条件，跑完即删
+// 临时探测脚本 v6：测 appVersion + 社区列表 + 签到前置，跑完即删
 const https = require('https');
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -10,6 +10,7 @@ const SECRET_MAP = {
 };
 const [refreshToken, deviceSN] = (process.env.JLYH || '').trim().split('&');
 let token = '';
+let appVersion = '1.39.0';
 
 function formatDate(date) {
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -43,7 +44,7 @@ function headers(method, key, path, body) {
     'x-ca-timestamp': timestamp,
     'x-ca-signature-headers': 'x-ca-nonce,x-ca-timestamp,x-ca-key',
     'x-refresh-token': true, 'user-agent': 'ALIYUN-ANDROID-UA', 'token': token,
-    'deviceSN': deviceSN, 'txCookie': '', 'appId': 'galaxy-app', 'appVersion': '1.39.0',
+    'deviceSN': deviceSN, 'txCookie': '', 'appId': 'galaxy-app', 'appVersion': appVersion,
     'platform': 'Android', 'Cache-Control': 'no-cache',
     'Connection': 'Keep-Alive', 'Accept-Encoding': 'gzip',
     'host': key === 204179735 ? 'galaxy-user-api.geely.com' : 'galaxy-app.geely.com',
@@ -75,24 +76,31 @@ function call(method, path, key, body) {
     req.end();
   });
 }
-const show = (r) => `HTTP ${r.status} ${r.obj ? JSON.stringify(r.obj).slice(0, 350) : r.raw}`;
+const show = (r) => `HTTP ${r.status} ${r.obj ? JSON.stringify(r.obj).slice(0, 300) : r.raw}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
-  console.log('=== PROBE V5 START ===');
+  console.log('=== PROBE V6 START ===');
   const rfPath = `/api/v1/login/refresh?refreshToken=${encodeURIComponent(refreshToken)}`;
   const rf = await call('GET', rfPath, 204179735);
   if (!(rf.obj && rf.obj.code === 'success')) { console.log('REFRESH FAIL', show(rf)); return; }
   token = rf.obj.data.centerTokenDto.token;
-  console.log('TOKEN len', token.length);
 
-  // 1) 发一篇动态
-  const content = '每日签到测试内容 ' + Date.now();
-  const createBody = JSON.stringify({ images: ['https://galaxy-oss.geely.com/galaxy-app/2023/07/202307131833572625946.jpg'], needCache: '0', content });
-  const created = await call('POST', '/h5/v1/square/dynamic/create', 204453306, createBody);
-  console.log('CREATE', show(created));
+  // 先直接签到看当前状态
+  console.log('SIGN_STATE(before)', show(await call('GET', '/app/v1/sign/state', 204453306)));
 
-  await wait(2000);
+  // 测不同 appVersion 调 create 动态（用无害短内容，成功则随后删除）
+  const createBody = JSON.stringify({ images: ['https://galaxy-oss.geely.com/galaxy-app/2023/07/202307131833572625946.jpg'], needCache: '0', content: '签到任务测试 ' + Date.now() });
+  let created = null;
+  for (const v of ['1.3.0', '1.27.0', '1.39.0', '1.50.0', '2.0.0', '3.0.0']) {
+    appVersion = v;
+    const r = await call('POST', '/h5/v1/square/dynamic/create', 204453306, createBody);
+    console.log(`CREATE(v=${v})`, show(r));
+    if (r.obj && r.obj.code == 0) { created = r.obj; break; }
+  }
+  appVersion = '1.39.0';
+
+  // 查我发布的动态
   const lb = JSON.stringify({ columns: [], pageSize: 20, orders: [], pageNum: 1 });
   const list = await call('POST', '/h5/v1/mine/myPublish/content/page', 204453306, lb);
   console.log('MYPUBLISH', show(list));
@@ -105,19 +113,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('ARTICLE_ID', articleId);
 
   if (articleId) {
-    // 点赞（cancelUpvote 青龙脚本里当点赞用）
-    const likeBody = JSON.stringify({ needCache: '0', id: articleId });
-    console.log('LIKE(cancelUpvote)', show(await call('POST', '/h5/v1/square/content/cancelUpvote', 204453306, likeBody)));
-    // 也试 upvote
-    console.log('LIKE(upvote)', show(await call('POST', '/h5/v1/square/content/upvote', 204453306, likeBody)));
-    // 分享
+    console.log('LIKE(cancelUpvote)', show(await call('POST', '/h5/v1/square/content/cancelUpvote', 204453306, JSON.stringify({ needCache: '0', id: articleId }))));
     console.log('SHARE', show(await call('GET', '/h5/v1/square/content/firstShareAward', 204453306)));
-    // 再测签到状态 & 尝试签到
-    console.log('SIGN_STATE', show(await call('GET', '/app/v1/sign/state', 204453306)));
     await wait(1500);
     console.log('SIGN_ADD', show(await call('POST', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }))));
-    // 删除动态（清理）
     console.log('DELETE', show(await call('POST', '/h5/v1/square/dynamic/delete', 204453306, JSON.stringify({ id: articleId }))));
+  } else {
+    // 没有文章 id，直接试签到看是否因分享/点赞前置已解除
+    console.log('SIGN_ADD(no article)', show(await call('POST', '/app/v1/sign/add', 204453306, JSON.stringify({ signType: 0 }))));
   }
-  console.log('=== PROBE V5 END ===');
+  console.log('=== PROBE V6 END ===');
 })();
