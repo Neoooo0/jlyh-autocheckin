@@ -166,7 +166,7 @@ function request(method, host, path, key, body) {
 // 社区网关（galaxy-api-gw-toc.geely.com）POST 请求
 // 2026-12-23 起签到新增前置条件：需先完成社区内容点赞（USER_SIGN_000026）
 function gwPost(path, body) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const host = 'galaxy-api-gw-toc.geely.com';
     const key = 2044533061;
     const date = httpDate();
@@ -216,37 +216,42 @@ function gwPost(path, body) {
 
 // 社区内容点赞：拉取社区内容列表，挑一条未点赞的（dynamic / longtext / video）点赞
 async function communityLike() {
-  const listPath = '/app/v1/channel/queryContent';
-  const listBody = JSON.stringify({ channelId: 1111, pageNum: 1, pageSize: 10 });
-  const list = await gwPost(listPath, listBody);
-  if (!list || Number(list.code) !== 0) {
-    console.warn(`⚠️ ${now()} 社区内容列表获取失败：${JSON.stringify(list).slice(0, 200)}`);
-    return false;
-  }
-  const blocks = (list.data && list.data.list) || [];
-  let target = null;
-  for (const block of blocks) {
-    for (const item of (block.communityContents || [])) {
-      if (!item) continue;
-      let id = '', kind = '';
-      if (item.dynamic && item.dynamic.id) { id = item.dynamic.id; kind = 'dynamic'; }
-      else if (item.longtext && item.longtext.id) { id = item.longtext.id; kind = 'longtext'; }
-      else if (item.video && item.video.id) { id = item.video.id; kind = 'video'; }
-      if (id && !target && item.isUpvote !== true) target = { id, kind };
+  try {
+    const listPath = '/app/v1/channel/queryContent';
+    const listBody = JSON.stringify({ channelId: 1111, pageNum: 1, pageSize: 10 });
+    const list = await gwPost(listPath, listBody);
+    if (!list || Number(list.code) !== 0) {
+      console.warn(`⚠️ ${now()} 社区内容列表获取失败：${JSON.stringify(list).slice(0, 200)}`);
+      return false;
     }
-  }
-  if (!target) {
-    console.log(`ℹ️ ${now()} 未找到未点赞的社区内容，跳过点赞`);
+    const blocks = (list.data && list.data.list) || [];
+    let target = null;
+    for (const block of blocks) {
+      for (const item of (block.communityContents || [])) {
+        if (!item) continue;
+        let id = '', kind = '';
+        if (item.dynamic && item.dynamic.id) { id = item.dynamic.id; kind = 'dynamic'; }
+        else if (item.longtext && item.longtext.id) { id = item.longtext.id; kind = 'longtext'; }
+        else if (item.video && item.video.id) { id = item.video.id; kind = 'video'; }
+        if (id && !target && item.isUpvote !== true) target = { id, kind };
+      }
+    }
+    if (!target) {
+      console.log(`ℹ️ ${now()} 未找到未点赞的社区内容，跳过点赞`);
+      return false;
+    }
+    const likePath = '/h5/v1/square/content/createUpvote';
+    const r = await gwPost(likePath, JSON.stringify({ id: target.id }));
+    if (r && Number(r.code) === 0) {
+      console.log(`👍 ${now()} 社区内容点赞成功（${target.kind} id=${target.id}）`);
+      return true;
+    }
+    console.error(`❌ ${now()} 社区内容点赞失败：${JSON.stringify(r).slice(0, 200)}`);
+    return false;
+  } catch (e) {
+    console.warn(`⚠️ ${now()} 社区点赞异常（将继续尝试签到）：${e && e.message ? e.message : e}`);
     return false;
   }
-  const likePath = '/h5/v1/square/content/createUpvote';
-  const r = await gwPost(likePath, JSON.stringify({ id: target.id }));
-  if (r && Number(r.code) === 0) {
-    console.log(`👍 ${now()} 社区内容点赞成功（${target.kind} id=${target.id}）`);
-    return true;
-  }
-  console.error(`❌ ${now()} 社区内容点赞失败：${JSON.stringify(r).slice(0, 200)}`);
-  return false;
 }
 
 // ---------- 业务 ----------
