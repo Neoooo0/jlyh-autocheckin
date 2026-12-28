@@ -214,39 +214,64 @@ function gwPost(path, body) {
   });
 }
 
-// 社区内容点赞：拉取社区内容列表，挑一条未点赞的（dynamic / longtext / video）点赞
+// 从社区内容项提取 (id, kind, upvoted)
+function extractContent(item) {
+  if (!item) return null;
+  let id = '', kind = '';
+  for (const k of ['dynamic', 'longtext', 'video', 'article']) {
+    if (item[k] && item[k].id) { id = item[k].id; kind = k; break; }
+  }
+  if (!id && item.id) { id = item.id; kind = 'direct'; }
+  return id ? { id: String(id), kind, upvoted: item.isUpvote === true } : null;
+}
+
+// 社区内容点赞：多页扫描列表，优先挑未点赞的（dynamic / longtext / video）逐个尝试，直至成功
+// 2026-12-28：第 1 页内容可能被历次签到点完，改为多页 + 多候选兜底
 async function communityLike() {
   try {
     const listPath = '/app/v1/channel/queryContent';
-    const listBody = JSON.stringify({ channelId: 1111, pageNum: 1, pageSize: 10 });
-    const list = await gwPost(listPath, listBody);
-    if (!list || Number(list.code) !== 0) {
-      console.warn(`⚠️ ${now()} 社区内容列表获取失败：${JSON.stringify(list).slice(0, 200)}`);
-      return false;
-    }
-    const blocks = (list.data && list.data.list) || [];
-    let target = null;
-    for (const block of blocks) {
-      for (const item of (block.communityContents || [])) {
-        if (!item) continue;
-        let id = '', kind = '';
-        if (item.dynamic && item.dynamic.id) { id = item.dynamic.id; kind = 'dynamic'; }
-        else if (item.longtext && item.longtext.id) { id = item.longtext.id; kind = 'longtext'; }
-        else if (item.video && item.video.id) { id = item.video.id; kind = 'video'; }
-        if (id && !target && item.isUpvote !== true) target = { id, kind };
+    const fresh = [];     // 未点赞，优先
+    const fallback = [];  // 已点赞/状态不明，兜底
+    let totalItems = 0, upvotedCount = 0, pages = 1;
+
+    for (let pageNum = 1; pageNum <= 9; pageNum++) {
+      const list = await gwPost(listPath, JSON.stringify({ channelId: 1111, pageNum, pageSize: 10 }));
+      if (!list || Number(list.code) !== 0) {
+        console.warn(`⚠️ ${now()} 社区内容列表获取失败（第 ${pageNum} 页）：${JSON.stringify(list).slice(0, 200)}`);
+        break;
       }
+      const d = list.data || {};
+      pages = Number(d.pages) || pages;
+      const blocks = d.list || [];
+      for (const block of blocks) {
+        for (const item of (block.communityContents || [])) {
+          const c = extractContent(item);
+          if (!c) continue;
+          totalItems++;
+          if (c.upvoted) { upvotedCount++; fallback.push(c); }
+          else fresh.push(c);
+        }
+      }
+      console.log(`ℹ️ ${now()} 社区列表第 ${pageNum}/${pages} 页：blocks=${blocks.length} 累计内容=${totalItems} 未点赞=${fresh.length} 已点赞=${upvotedCount}`);
+      if (fresh.length >= 5 || pageNum >= pages) break;
     }
-    if (!target) {
-      console.log(`ℹ️ ${now()} 未找到未点赞的社区内容，跳过点赞`);
+
+    const targets = fresh.concat(fallback).slice(0, 10);
+    if (!targets.length) {
+      console.warn(`⚠️ ${now()} 社区列表未提取到任何可点赞内容`);
       return false;
     }
     const likePath = '/h5/v1/square/content/createUpvote';
-    const r = await gwPost(likePath, JSON.stringify({ id: target.id }));
-    if (r && Number(r.code) === 0) {
-      console.log(`👍 ${now()} 社区内容点赞成功（${target.kind} id=${target.id}）`);
-      return true;
+    for (const t of targets) {
+      const r = await gwPost(likePath, JSON.stringify({ id: t.id }));
+      const valueFalse = r && r.data && String(r.data.value) === 'false';
+      if (r && Number(r.code) === 0 && !valueFalse) {
+        console.log(`👍 ${now()} 社区内容点赞成功（${t.kind} id=${t.id}${t.upvoted ? ' 原状态已点赞' : ''}）`);
+        return true;
+      }
+      console.log(`ℹ️ ${now()} 点赞 ${t.kind} id=${t.id} 未成功：${JSON.stringify(r).slice(0, 160)}，尝试下一个`);
     }
-    console.error(`❌ ${now()} 社区内容点赞失败：${JSON.stringify(r).slice(0, 200)}`);
+    console.error(`❌ ${now()} 尝试 ${targets.length} 条社区内容均点赞失败`);
     return false;
   } catch (e) {
     console.warn(`⚠️ ${now()} 社区点赞异常（将继续尝试签到）：${e && e.message ? e.message : e}`);
